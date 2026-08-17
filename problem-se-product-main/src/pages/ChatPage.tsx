@@ -3,6 +3,7 @@ import { useSearchParams, Link } from "react-router-dom";
 import { Send, ArrowLeft, ShoppingBag } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import chhotuMascot from "@/assets/chhotu-mascot.png";
+import { askAI } from "@/lib/ai";
 
 interface ChatMessage {
   id: number;
@@ -40,6 +41,72 @@ const demoProducts: Product[] = [
   },
 ];
 
+// The AI has no web access, so it can't return real product photos or links.
+// We approximate with a curated, keyword-matched stock photo instead of a
+// blind cycle through unrelated images. All URLs below are already used
+// elsewhere in this app (SampleResults, ResultsPage) — nothing new is guessed.
+const CURATED_IMAGES: { keywords: string[]; image: string }[] = [
+  {
+    keywords: ["chair", "office", "desk", "sitting", "posture cushion", "lumbar"],
+    image: "https://images.unsplash.com/photo-1592078615290-033ee584e267?w=200&h=200&fit=crop",
+  },
+  {
+    keywords: ["mattress", "bed", "sleep", "pillow"],
+    image: "https://images.unsplash.com/photo-1631049307264-da0ec9d70304?w=200&h=200&fit=crop",
+  },
+  {
+    keywords: ["oil", "balm", "ayurvedic", "cream", "gel", "spray"],
+    image: "https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?w=200&h=200&fit=crop",
+  },
+  {
+    keywords: ["belt", "posture corrector", "brace"],
+    image: "https://images.unsplash.com/photo-1571019613454-1cb2f99b2d8b?w=200&h=200&fit=crop",
+  },
+  {
+    keywords: ["yoga", "mat", "stretch", "exercise"],
+    image: "https://images.unsplash.com/photo-1544367567-0f2fcb009e0b?w=200&h=200&fit=crop",
+  },
+];
+
+const FALLBACK_IMAGE = "https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=200&h=200&fit=crop";
+
+function pickCuratedImage(title: string, reason: string): string {
+  const haystack = `${title} ${reason}`.toLowerCase();
+  const match = CURATED_IMAGES.find((entry) =>
+    entry.keywords.some((keyword) => haystack.includes(keyword))
+  );
+  return match?.image ?? FALLBACK_IMAGE;
+}
+
+function parseAIResponse(raw: string): { reply: string; products: Product[] } | null {
+  if (!raw) return null;
+
+  const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/```$/, "").trim();
+
+  try {
+    const parsed = JSON.parse(cleaned);
+    if (parsed && typeof parsed.reply === "string" && Array.isArray(parsed.products)) {
+      const products: Product[] = parsed.products.map((p: any) => {
+        const title = String(p.title ?? "Recommended product");
+        const reason = String(p.reason ?? "");
+        return {
+          title,
+          price: String(p.price ?? ""),
+          rating: Number(p.rating ?? 4.2),
+          source: String(p.source ?? "Online"),
+          reason,
+          image: p.image || pickCuratedImage(title, reason),
+        };
+      });
+      return { reply: parsed.reply, products };
+    }
+  } catch {
+    // Not valid JSON — treat the whole response as plain text.
+  }
+
+  return null;
+}
+
 const ChatPage = () => {
   const [searchParams] = useSearchParams();
   const initialQuery = searchParams.get("q") || "";
@@ -51,7 +118,7 @@ const ChatPage = () => {
 
   useEffect(() => {
     if (initialQuery) {
-      simulateConversation(initialQuery);
+      requestAI(initialQuery);
     } else {
       setMessages([
         {
@@ -68,42 +135,41 @@ const ChatPage = () => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isTyping]);
 
-  const simulateConversation = (query: string) => {
+  const requestAI = async (query: string) => {
     const userMsg: ChatMessage = { id: Date.now(), role: "user", text: query };
     setMessages((prev) => [...prev, userMsg]);
     setIsTyping(true);
 
-    setTimeout(() => {
-      const followUp: ChatMessage = {
+    try {
+      const { text } = await askAI(query);
+      const parsed = parseAIResponse(text);
+
+      const response: ChatMessage = {
         id: Date.now() + 1,
         role: "chhotu",
-        text: "Got it! Just one thing — yeh home ke liye hai ya office ke liye? 🤔",
-        quickReplies: ["Home", "Office", "Travel"],
+        text: parsed?.reply || text || "Yahan hai kuch options aapke liye 👇",
+        products: parsed?.products?.length ? parsed.products : demoProducts,
       };
-      setMessages((prev) => [...prev, followUp]);
+      setMessages((prev) => [...prev, response]);
+    } catch (error) {
+      console.error("AI error:", error);
+      const response: ChatMessage = {
+        id: Date.now() + 1,
+        role: "chhotu",
+        text: "Thoda issue aa gaya AI se connect karne mein. Tab tak yeh popular options dekhiye 👇",
+        products: demoProducts,
+      };
+      setMessages((prev) => [...prev, response]);
+    } finally {
       setIsTyping(false);
-    }, 1200);
+    }
   };
 
   const handleSend = (text?: string) => {
     const msg = text || input.trim();
     if (!msg) return;
     setInput("");
-
-    const userMsg: ChatMessage = { id: Date.now(), role: "user", text: msg };
-    setMessages((prev) => [...prev, userMsg]);
-    setIsTyping(true);
-
-    setTimeout(() => {
-      const response: ChatMessage = {
-        id: Date.now() + 1,
-        role: "chhotu",
-        text: "Badhiya! Maine top products dhundhe hain aapke liye. Dekho yeh options: 👇",
-        products: demoProducts,
-      };
-      setMessages((prev) => [...prev, response]);
-      setIsTyping(false);
-    }, 1500);
+    requestAI(msg);
   };
 
   return (
