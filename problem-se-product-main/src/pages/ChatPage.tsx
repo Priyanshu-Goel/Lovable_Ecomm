@@ -1,9 +1,9 @@
 import { useState, useRef, useEffect } from "react";
 import { useSearchParams, Link } from "react-router-dom";
-import { Send, ArrowLeft, ShoppingBag } from "lucide-react";
+import { Send, ArrowLeft, ShoppingBag, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import chhotuMascot from "@/assets/chhotu-mascot.png";
-import { askAI } from "@/lib/ai";
+import { askAI, type ChatTurn } from "@/lib/ai";
 
 interface ChatMessage {
   id: number;
@@ -19,7 +19,8 @@ interface Product {
   rating: number;
   source: string;
   reason: string;
-  image: string;
+  image?: string;
+  url?: string;
 }
 
 const demoProducts: Product[] = [
@@ -29,7 +30,6 @@ const demoProducts: Product[] = [
     rating: 4.5,
     source: "Amazon",
     reason: "Great lumbar support for long sitting hours",
-    image: "https://images.unsplash.com/photo-1592078615290-033ee584e267?w=200&h=200&fit=crop",
   },
   {
     title: "Wakefit Ortho Mattress",
@@ -37,48 +37,10 @@ const demoProducts: Product[] = [
     rating: 4.3,
     source: "Flipkart",
     reason: "Relieves back pain while sleeping",
-    image: "https://images.unsplash.com/photo-1631049307264-da0ec9d70304?w=200&h=200&fit=crop",
   },
 ];
 
-// The AI has no web access, so it can't return real product photos or links.
-// We approximate with a curated, keyword-matched stock photo instead of a
-// blind cycle through unrelated images. All URLs below are already used
-// elsewhere in this app (SampleResults, ResultsPage) — nothing new is guessed.
-const CURATED_IMAGES: { keywords: string[]; image: string }[] = [
-  {
-    keywords: ["chair", "office", "desk", "sitting", "posture cushion", "lumbar"],
-    image: "https://images.unsplash.com/photo-1592078615290-033ee584e267?w=200&h=200&fit=crop",
-  },
-  {
-    keywords: ["mattress", "bed", "sleep", "pillow"],
-    image: "https://images.unsplash.com/photo-1631049307264-da0ec9d70304?w=200&h=200&fit=crop",
-  },
-  {
-    keywords: ["oil", "balm", "ayurvedic", "cream", "gel", "spray"],
-    image: "https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?w=200&h=200&fit=crop",
-  },
-  {
-    keywords: ["belt", "posture corrector", "brace"],
-    image: "https://images.unsplash.com/photo-1571019613454-1cb2f99b2d8b?w=200&h=200&fit=crop",
-  },
-  {
-    keywords: ["yoga", "mat", "stretch", "exercise"],
-    image: "https://images.unsplash.com/photo-1544367567-0f2fcb009e0b?w=200&h=200&fit=crop",
-  },
-];
-
-const FALLBACK_IMAGE = "https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=200&h=200&fit=crop";
-
-function pickCuratedImage(title: string, reason: string): string {
-  const haystack = `${title} ${reason}`.toLowerCase();
-  const match = CURATED_IMAGES.find((entry) =>
-    entry.keywords.some((keyword) => haystack.includes(keyword))
-  );
-  return match?.image ?? FALLBACK_IMAGE;
-}
-
-function parseAIResponse(raw: string): { reply: string; products: Product[] } | null {
+function parseAIResponse(raw: string): { reply: string; quickReplies?: string[]; products: Product[] } | null {
   if (!raw) return null;
 
   const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/```$/, "").trim();
@@ -86,19 +48,19 @@ function parseAIResponse(raw: string): { reply: string; products: Product[] } | 
   try {
     const parsed = JSON.parse(cleaned);
     if (parsed && typeof parsed.reply === "string" && Array.isArray(parsed.products)) {
-      const products: Product[] = parsed.products.map((p: any) => {
-        const title = String(p.title ?? "Recommended product");
-        const reason = String(p.reason ?? "");
-        return {
-          title,
-          price: String(p.price ?? ""),
-          rating: Number(p.rating ?? 4.2),
-          source: String(p.source ?? "Online"),
-          reason,
-          image: p.image || pickCuratedImage(title, reason),
-        };
-      });
-      return { reply: parsed.reply, products };
+      const products: Product[] = parsed.products.map((p: any) => ({
+        title: String(p.title ?? "Recommended product"),
+        price: String(p.price ?? ""),
+        rating: Number(p.rating ?? 4.2),
+        source: String(p.source ?? "Online"),
+        reason: String(p.reason ?? ""),
+        image: p.image ? String(p.image) : undefined,
+        url: p.url ? String(p.url) : undefined,
+      }));
+      const quickReplies = Array.isArray(parsed.quickReplies)
+        ? parsed.quickReplies.map((q: any) => String(q)).filter(Boolean)
+        : undefined;
+      return { reply: parsed.reply, quickReplies, products };
     }
   } catch {
     // Not valid JSON — treat the whole response as plain text.
@@ -115,6 +77,7 @@ const ChatPage = () => {
   const [isTyping, setIsTyping] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const historyRef = useRef<ChatTurn[]>([]);
 
   useEffect(() => {
     if (initialQuery) {
@@ -140,15 +103,21 @@ const ChatPage = () => {
     setMessages((prev) => [...prev, userMsg]);
     setIsTyping(true);
 
+    const nextHistory: ChatTurn[] = [...historyRef.current, { role: "user", content: query }];
+
     try {
-      const { text } = await askAI(query);
+      const { text } = await askAI(nextHistory);
       const parsed = parseAIResponse(text);
 
+      historyRef.current = [...nextHistory, { role: "assistant", content: text }];
+
+      const hasProducts = !!parsed?.products.length;
       const response: ChatMessage = {
         id: Date.now() + 1,
         role: "chhotu",
-        text: parsed?.reply || text || "Yahan hai kuch options aapke liye 👇",
-        products: parsed?.products?.length ? parsed.products : demoProducts,
+        text: parsed?.reply || text || "Bataiye, main aapki kaise madad kar sakta hoon?",
+        quickReplies: !hasProducts ? parsed?.quickReplies : undefined,
+        products: hasProducts ? parsed.products : undefined,
       };
       setMessages((prev) => [...prev, response]);
     } catch (error) {
@@ -217,7 +186,14 @@ const ChatPage = () => {
                 <div className="space-y-3 mt-3">
                   {msg.products.map((product) => (
                     <div key={product.title} className="bg-background rounded-xl p-3 flex gap-3">
-                      <img src={product.image} alt={product.title} className="w-16 h-16 rounded-lg object-cover flex-shrink-0" loading="lazy" />
+                      {product.image && (
+                        <img
+                          src={product.image}
+                          alt={product.title}
+                          className="w-16 h-16 rounded-lg object-cover flex-shrink-0"
+                          loading="lazy"
+                        />
+                      )}
                       <div className="flex-1 min-w-0">
                         <p className="text-xs font-semibold text-foreground line-clamp-1">{product.title}</p>
                         <p className="text-sm font-bold text-primary">{product.price}</p>
@@ -226,6 +202,17 @@ const ChatPage = () => {
                           <span className="text-xs text-muted-foreground">⭐ {product.rating}</span>
                         </div>
                         <p className="text-xs text-chhotu-green mt-1">💡 {product.reason}</p>
+                        {product.url && (
+                          <a
+                            href={product.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-primary mt-1.5 hover:underline"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            View on {product.source}
+                          </a>
+                        )}
                       </div>
                     </div>
                   ))}

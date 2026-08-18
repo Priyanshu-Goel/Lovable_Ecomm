@@ -1,10 +1,12 @@
-export async function askAI(message: string) {
+export type ChatTurn = { role: "user" | "assistant"; content: string };
+
+export async function askAI(messages: ChatTurn[]) {
   const res = await fetch("/api/chat", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ message }),
+    body: JSON.stringify({ messages }),
   });
 
   const data = await res.json();
